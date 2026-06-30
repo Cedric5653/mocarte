@@ -1,0 +1,39 @@
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: mocarte
+      POSTGRES_USER: mocarte
+      POSTGRES_PASSWORD: mocarte
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    ports: ["5432:5432"]
+
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+
+  web:
+    build: ./backend
+    command: sh -c "python manage.py migrate && python manage.py runserver 0.0.0.0:8000"
+    environment: &backend_env
+      DJANGO_DEBUG: "1"
+      DJANGO_SECRET_KEY: "dev-insecure-change-me"
+      POSTGRES_HOST: db
+      POSTGRES_DB: mocarte
+      POSTGRES_USER: mocarte
+      POSTGRES_PASSWORD: mocarte
+      CELERY_BROKER_URL: "redis://redis:6379/0"
+      CELERY_RESULT_BACKEND: "redis://redis:6379/1"
+    volumes: ["./backend:/app"]
+    ports: ["8000:8000"]
+    depends_on: [db, redis]
+
+  worker:
+    build: ./backend
+    command: celery -A config worker -l info
+    environment: *backend_env
+    volumes: ["./backend:/app"]
+    depends_on: [db, redis]
+
+volumes:
+  pgdata:

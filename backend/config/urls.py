@@ -54,6 +54,7 @@ urlpatterns = [
     path("api/resolve/<uuid:card_uuid>/emergency", resolve_card_emergency, name="resolve_card_emergency"),
     path("api/resolve/<uuid:card_uuid>", resolve_card, name="resolve_card"),
     path("api/cards/<uuid:card_uuid>/image", card_image, name="card_image"),
+    path("api/fhir/", include("fhir_api.urls")),
     path("api/", include(router.urls)),
 ]
 

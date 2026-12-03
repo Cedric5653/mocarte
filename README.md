@@ -16,11 +16,14 @@ mocarte/
 │   ├── encounters/         # Consultations, diagnostics, prescriptions (FHIR Encounter/Condition/MedicationRequest)
 │   ├── audit/              # Journal d'accès (FHIR AuditEvent)
 │   ├── ocr/                # Tâches OCR (Celery) — numérisation des carnets papier
+│   ├── fhir_api/           # Interopérabilité HL7 FHIR R4 (API de lecture + export vers HAPI FHIR)
 │   ├── requirements.txt
+│   ├── requirements-dev.txt  # dépendances de test (validateur FHIR)
 │   └── Dockerfile
 ├── web/                    # App soignant (Vue 3) — à initialiser
 ├── mobile/                 # App patient (React Native) — à initialiser
 ├── docs/
+├── .github/workflows/ci.yml  # Intégration continue : contrôles + tests à chaque push
 └── docker-compose.yml      # PostgreSQL + Redis + API + worker Celery
 ```
 
@@ -40,12 +43,57 @@ API disponible sur `http://localhost:8000/api/`, admin Django sur `http://localh
 ```bash
 cd backend
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-python manage.py makemigrations
+pip install -r requirements-dev.txt   # ou requirements.txt sans les outils de test
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py runserver
 ```
+
+### Tests
+
+```bash
+cd backend
+python manage.py test        # 43 tests : authentification, rôles, doublons, carte QR, carte d'urgence, FHIR
+```
+
+Les mêmes contrôles tournent automatiquement sur GitHub à chaque `push` et à chaque pull request
+(`.github/workflows/ci.yml`) : configuration Django, migrations manquantes, puis tests sur PostgreSQL 16.
+
+## Interopérabilité HL7 FHIR R4
+
+Le dossier patient est exposé au format **FHIR R4**, le standard d'échange utilisé par HAPI FHIR,
+OpenMRS et la plateforme OpenHIE.
+
+| Méthode | Endpoint | Rôle |
+|---|---|---|
+| GET | `/api/fhir/metadata` | CapabilityStatement (public, sans donnée patient) |
+| GET | `/api/fhir/Patient/{uuid}` | Ressource `Patient` |
+| GET | `/api/fhir/Patient/{uuid}/$everything` | Dossier complet en `Bundle` : Patient, Organization, Encounter, Condition, MedicationRequest, AllergyIntolerance, Observation, Immunization |
+
+- Réponses en `application/fhir+json` ; erreurs au format `OperationOutcome`.
+- Accès réservé au personnel soignant (JWT) ; chaque lecture est journalisée (`FHIR_READ`, `FHIR_EXPORT`).
+- Codages standard : **LOINC** (groupe sanguin 883-9, rhésus 10331-7, poids, taille, température,
+  tension), **CIM-10** pour les diagnostics, **HL7 v2/v3** pour les rôles et classes de rencontre.
+- Les identifiants MOCARTE utilisent l'espace `urn:mocarte:sid:*`, à remplacer par les URI
+  officielles dès qu'elles seront définies au niveau national.
+
+### Envoi vers un serveur FHIR (HAPI FHIR, OpenMRS FHIR2…)
+
+```bash
+python manage.py fhir_push <uuid-patient>              # affiche le Bundle transaction, n'envoie rien
+python manage.py fhir_push <uuid-patient> --validate   # validation par le serveur ($validate), sans enregistrement
+python manage.py fhir_push <uuid-patient> --send       # envoi réel
+```
+
+Le Bundle est **idempotent** : chaque ressource est écrite par mise à jour conditionnelle sur son
+identifiant MOCARTE. Renvoyer un dossier met à jour les ressources existantes au lieu de les dupliquer.
+Serveur cible : variable `FHIR_SERVER_URL` ou option `--server`.
+
+> ⚠️ Le serveur par défaut (`hapi.fhir.org`) est **public** : n'y envoyer que des données fictives.
+
+Vérification réalisée le 2 décembre 2026 sur `https://hapi.fhir.org/baseR4` avec un patient fictif :
+validation sans erreur, 10 ressources créées puis mises à jour sans doublon au second envoi, et
+références (Encounter → Patient, Condition → Encounter…) correctement résolues côté serveur.
 
 ## Modèle de données (aligné FHIR)
 
@@ -84,12 +132,14 @@ python manage.py runserver
 | GET/POST | `/api/prescriptions` | Prescriptions (renvoie les alertes) |
 | GET/POST | `/api/documents` | Documents (déclenche l'OCR) |
 | GET | `/api/audit-logs` | Journal d'accès (admin) |
+| GET | `/api/fhir/...` | Interopérabilité FHIR R4 (voir ci-dessus) |
 
 ## Plan de travail (incréments)
 
-- [x] **Sprint 0 — Socle** : modèle de données FHIR, authentification + rôles, journal d'accès *(ce squelette)*
-- [ ] **Sprint 1 — Patient & carte QR** : enregistrement, déduplication, émission/scan de carte
-- [ ] **Sprint 2 — Carte d'urgence** : saisie + accès rapide par scan
+- [x] **Sprint 0 — Socle** : modèle de données FHIR, authentification + rôles, journal d'accès, intégration continue
+- [x] **Sprint 1 — Patient & carte QR** (API) : enregistrement, déduplication, émission/scan de carte, image QR
+- [x] **Sprint 2 — Carte d'urgence** (API) : saisie + accès rapide par scan, journalisé
+- [x] **Interopérabilité** : API FHIR R4 en lecture + export vers HAPI FHIR (Bundle transaction idempotent)
 - [ ] **Sprint 3 — Consultation** : diagnostics, prescriptions, vaccinations
 - [ ] **Sprint 4 — IA** : OCR avec validation, résumé automatique, alertes
 - [ ] **Sprint 5 — Mobile & hors ligne** : app React Native + synchronisation
